@@ -1,73 +1,88 @@
-# Git圈
+# Git圈 · GitQuan
 
-**本项目是对小Git书（bigww41/xiaogit）的二次开发创作。** 原项目：https://github.com/bigww41/xiaogit
-本项目受小Git书启发并在其形态基础上二次开发；实现代码全部原创重写，未复制小Git书任何源码。许可同为 MIT。
+像刷信息流一样浏览 GitHub 公开仓库。先用标签缩小范围，再打开项目看用途、维护情况和许可。收藏留在本机，想读中文解读时再选择模型服务。
 
-像刷信息流一样发现 GitHub 开源项目：瀑布流发现页、分类、热榜、中文解读、收藏关注。纯静态单页应用，无构建步骤，浏览器直连 GitHub REST API，不依赖任何后端。
+[本地启动](#本地启动) · [Docker](#docker) · [GitHub Pages](#github-pages) · [数据与隐私](#数据与隐私) · [English](#english)
 
-## 功能
+**直接试用无需账号或密钥。** 页面由 HTML、CSS 和原生 JavaScript 组成，无前端构建步骤。浏览器需要联网访问 GitHub，模型功能可选。
 
-- **发现页**：瀑布流卡片，分类浏览（代理工具、AI 与大模型、开发工具、前端、后端、自托管、安全、学习资源、游戏），支持自定义标签
-- **代理工具分类**：topic 组合搜索覆盖 Clash / v2ray / sing-box / shadowsocks 等生态
-- **热榜**：近期新建（近 30 天高星新项目）、精选 Star 榜
-- **搜索**：关键词搜索，或 `#topic` 精确标签搜索（如 `#clash`）；点卡片上的标签也可跳转
-- **详情六段**：它是什么 / 能做什么 / 不能做什么·边界 / 适合谁 / 安装方式 / 活跃度判断
-  - 无模型 key 时：用仓库元数据拼基础版
-  - 有模型 key 时：调你配置的 OpenAI 兼容接口生成中文深读，本地缓存 7 天
-- **点赞 / 收藏 / 关注作者**：保存在浏览器 localStorage，收藏页与关注页可回看
-- **中文 / 原文切换**：中文模式显示已缓存的模型翻译简介
+## 第一次使用
 
-## 运行方式
+1. 在发现页挑选分类，或搜索 `#self-hosted`。点击卡片上的标签也可以查看同一主题。用普通关键词搜索时无需加 `#`。
+2. 打开项目看六段说明，依次了解用途、能力、限制、适用人群、安装建议和活跃度。基础说明依据仓库元数据，无法替代实际安装测试。公开可见不代表允许任意复用，使用前请查阅项目自己的许可。
+3. 点收藏，把项目放入“我的收藏”。也可以关注作者，按组查看其公开项目。点赞、收藏和关注只在本地生效，不会改动你的 GitHub 账号。
+4. 在“近期新建”里发现近 30 天创建的高星项目。“精选 Star 榜”看累计星数，不代表当天新增星数。
+5. 需要中文简介时，在设置里填写模型服务信息，再点详情中的“中文深读”。中文模式优先展示已有解读，切换语言不会自动批量调用模型。
 
-### 网页版（GitHub Pages）
+电脑与手机均可浏览分类。不同浏览器、设备和站点地址之间不会自动同步收藏。
 
-把本仓库推到 GitHub 后，在仓库 Settings → Pages 里选择从 `main` 分支根目录发布即可。无构建步骤，`index.html` 即入口。
+## 本地启动
 
-### Docker
+安装 Git 和 Python 3，运行以下命令。已下载源码压缩包的用户可解压后直接进入包含 `index.html` 的目录，从第三行开始。
 
 ```bash
-docker compose up -d
-# 打开 http://localhost:8080
-```
-
-或不用 compose：
-
-```bash
-docker build -t gitquan .
-docker run -d -p 8080:80 gitquan
-```
-
-适合 NAS、自己的服务器或局域网自托管。
-
-### 本地运行
-
-克隆后用任意静态服务器打开（直接双击 `index.html` 也可，API 请求不受影响）：
-
-```bash
-git clone <仓库地址>
+git clone https://github.com/joeycheng86/gitquan.git
 cd gitquan
-python3 -m http.server 8000
-# 打开 http://localhost:8000
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-## Key 与隐私说明
+Windows 如使用 Python 启动器，可将最后一行换成 `py -3 -m http.server 8000 --bind 127.0.0.1`。打开 [本机页面](http://127.0.0.1:8000/)，按 Ctrl+C 停止服务。请通过 HTTP 打开，直接双击 HTML 时浏览器对文件来源和存储的处理可能不同。
 
-- **GitHub token（可选）**：不填时 GitHub API 未认证限流约 60 次/小时，重度使用会触发限流提示；填入自己的 token 后约 5000 次/小时。在 GitHub → Settings → Developer settings 创建，只读公开仓库权限即可。
-- **模型 key（可选）**：中文翻译与深读需要 OpenAI 兼容接口（地址 + key + 模型名）。浏览器直连你填写的接口，接口需允许跨域（CORS）。
-- **存储位置**：token、key、收藏、关注、翻译缓存全部只存在你当前浏览器的 localStorage，**不上传任何服务器**（模型 key 只发给你自己填写的接口地址）。
-- **风险提示**：只填你信任的接口地址；不要在公共电脑上保存 key；key 泄露风险自负，建议用有额度上限的子 key。
+## Docker
 
-## 目录结构
+在仓库根目录运行以下命令。首次构建需要能拉取 nginx 镜像。
 
-```
-index.html          入口页面
-src/app.js          全部前端逻辑（原生 JS，无依赖）
-src/style.css       样式
-Dockerfile          nginx 静态镜像
-docker-compose.yml  compose 示例
-docs/过程记录.md     开发过程记录
+```bash
+docker compose config
+docker compose up -d --build
+docker compose ps
 ```
 
-## Summary (English)
+打开 [本机页面](http://127.0.0.1:8080/)。查看日志用 `docker compose logs gitquan`，停止并移除容器用 `docker compose down`。
 
-GitQuan is a static single-page app for discovering GitHub open-source projects in a feed-style UI: category browsing (including a proxy-tools category covering Clash/v2ray/sing-box), trending lists, keyword and `#topic` search, six-section project deep-dives, and local likes/favorites/follows. It runs entirely in the browser against the GitHub REST API — deploy on GitHub Pages, via Docker (nginx), or any static server. Optional Chinese translation and deep-read are powered by a user-supplied OpenAI-compatible API key, cached locally for 7 days; all keys and data stay in localStorage. GitQuan is a derivative work inspired by [xiaogit](https://github.com/bigww41/xiaogit), rewritten from scratch under the MIT license.
+如需单独运行镜像，可改用以下命令。两个示例默认占用同一个宿主机端口，任选其一。
+
+```bash
+docker build -t gitquan:local .
+docker run --rm -p 127.0.0.1:8080:80 gitquan:local
+```
+
+[Compose 配置](docker-compose.yml)默认绑定宿主机回环地址。在 NAS 上运行时，个人电脑的 127.0.0.1 指向个人电脑。跨设备访问时，请在宿主机上配置带访问控制的 HTTPS 反向代理，并核对[端口发布范围](https://docs.docker.com/engine/network/port-publishing/)。容器仅提供静态资源，调用 GitHub 和模型服务的仍是访问页面的浏览器。
+
+## GitHub Pages
+
+维护者可在仓库 **Settings → Pages → Build and deployment** 中选择 **Deploy from a branch**，指定 `main` 和 `/(root)`，保存后检查部署记录，使用 Pages 设置页给出的实际网址。使用自己的副本时，先检查发布目录中是否存在不适合公开的文件。[GitHub Pages 部署说明](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+
+## 数据与隐私
+
+| 操作 | 数据去向 |
+|---|---|
+| 打开列表、搜索、查看关注作者 | 浏览器请求 GitHub API，查询中可能含关键词、标签和作者名。配置 GitHub Token 后，请求会带该凭据。头像由图片来源站点加载。 |
+| 点赞、收藏、关注、自定义标签 | 浏览器使用当前站点的本地存储，收藏可包含仓库信息快照。清除站点数据会丢失这些记录。 |
+| 主动生成中文深读 | 浏览器向你指定的模型服务发送模型密钥、模型名、提示词和仓库元数据，包括名称、简介、标签、语言、许可、统计和时间信息。服务商可能按其政策记录请求或收费。 |
+
+**凭据。** GitHub Token 和模型密钥仅保存在当前页面内存中，刷新后需要重新输入。内存中的密钥仍可被页面代码使用。只在可信环境输入，勿在公用电脑或不受信任的站点使用。不要把凭据写入源码、镜像、链接或问题反馈。
+
+**本地数据。** 中文解读按模型、接口和项目快照匹配，最多保留 100 条，7 天内可复用。过期内容不再展示，在下次成功写入缓存时清理，也可在设置中主动清除。升级时会清理旧版持久化配置与无法确认公开状态的旧缓存。旧收藏如缺少公开状态，先重新搜索确认，旧快照不用于发起模型请求。不同站点地址的数据需分别管理。
+
+### 可选设置和常见问题
+
+- **列表提示限流。** 仓库搜索有单独的[搜索限额](https://docs.github.com/en/rest/search/search#rate-limit)。匿名通常每分钟最多 10 次，认证后通常每分钟最多 30 次。分类、榜单、分页与分组查询都可能消耗额度。以 GitHub 实际响应为准，限流时先等候。需要认证时仅使用能读取公开仓库的最小权限 Token。
+- **模型连接失败。** 填写支持 OpenAI 兼容 Chat Completions 的基础地址、密钥和模型名。若服务地址为 `https://example.com/v1/chat/completions`，基础地址应填 `https://example.com/v1`。只使用可信 HTTPS 服务，HTTP 仅限本机回环地址。服务还必须允许页面来源跨域访问（CORS）。模型返回的内容可能有误，安装和许可请以原项目为准。
+- **收藏消失。** 先核对协议、主机和端口。切换 localhost 与 127.0.0.1、切换端口、使用无痕窗口或禁止存储，都可能影响记录的可见性与持久性。
+
+## 浏览器回归测试
+
+在仓库根目录运行 `python3 _tests/serve.py`（Windows 可用 `py -3 _tests/serve.py`）。打开终端打印的本机地址，页面会列出 28 项结果。测试使用模拟的仓库、模型响应和本地存储，无需账号或密钥。测试完成后按 Ctrl+C 停止服务。
+
+如要另测真实仓库列表，可在命令末尾加 `--live`，再访问输出地址下的 `index.html`。此时会向 GitHub 发送请求。
+
+## 来源与许可
+
+Git圈基于 [小Git书（bigww41/xiaogit）](https://github.com/bigww41/xiaogit) 的项目发现与浏览交互思路进行二次创作。本仓库提供独立的静态网页实现与 nginx 部署示例。项目代码采用 [MIT 许可](LICENSE)。列表中的第三方仓库、简介、头像及链接内容由各自权利人提供，适用各自的使用条件。
+
+## English
+
+GitQuan is a static feed for discovering public GitHub repositories. Browse categories, search by keyword or `#topic`, and save favorites locally. Run `docker compose up -d --build` from the repository root and visit [the local page](http://127.0.0.1:8080/). The static page needs no front-end build step. Basic browsing needs no API keys.
+
+The browser queries GitHub directly. Optional Chinese summaries send repository metadata and a prompt to a model endpoint you choose. The GitHub token and model key stay in page memory between requests and must be entered again after a reload. Favorites and cached summaries may persist in browser storage. Use trusted services and check their data and billing policies.
