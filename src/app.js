@@ -116,6 +116,74 @@ let activeRequest = null;
 const PAGE_SIZE = 30;
 const GROUP_SIZE = 5;
 
+/* ---------- 每列表独立浏览位置（2026-12-28 自 Space 移植） ----------
+   每个列表（发现各分类 / 热榜 / 搜索 / 关注各组 / 收藏）各自记住
+   已加载条数、页码与滚动位置；切走再切回恢复原位，不重新请求。
+   只有手动点刷新（发现页「换一批」）才清掉该列表状态、回第一条。 */
+const listStates = new Map();
+let currentListKey = null;
+function listKey() {
+  if (state.view === "discover") return "discover:" + state.categoryId;
+  if (state.view === "search") return "search:" + state.query;
+  if (state.view === "following") return "following:" + (state.group || 0);
+  return state.view;
+}
+function saveListState() {
+  if (!currentListKey) return;
+  listStates.set(currentListKey, {
+    repos: state.repos, page: state.page, more: state.more, partial: state.partial,
+    meta: $("#result-meta").textContent, status: $("#status").textContent,
+    scrollY: window.scrollY,
+  });
+}
+function updateRefreshLabel() {
+  $("#refresh-list").textContent = state.view === "discover" ? "换一批" : "刷新";
+}
+function setViewTitle() {
+  $("#view-title").textContent = state.view === "favorites" ? "我的收藏" :
+    state.view === "following" ? "关注作者" : currentQuery().title;
+  updateRefreshLabel();
+}
+// 进入（或切回）一个列表：有保存状态就原位恢复，没有才从头加载。
+function enterList() {
+  const key = listKey();
+  currentListKey = key;
+  const saved = listStates.get(key);
+  if (!saved) {
+    window.scrollTo(0, 0);
+    loadList(true);
+    return;
+  }
+  requestId++;
+  activeRequest?.abort();
+  state.loading = false;
+  state.repos = saved.repos;
+  state.page = saved.page;
+  state.more = saved.more;
+  state.partial = saved.partial;
+  renderFollows();
+  setViewTitle();
+  renderCards();
+  $("#result-meta").textContent = saved.meta;
+  setStatus(saved.status);
+  $("#retry").classList.add("hidden");
+  const more = $("#load-more");
+  more.disabled = !state.more;
+  more.classList.toggle("hidden", !state.more);
+  requestAnimationFrame(() => window.scrollTo(0, saved.scrollY));
+}
+// 收藏/关注数据变了，对应列表的保存状态作废，下次进入重新读。
+function invalidateFollowing() {
+  for (const key of [...listStates.keys()]) if (key.startsWith("following:")) listStates.delete(key);
+}
+// 手动刷新：唯一回到第一条重新加载的入口。
+function refreshList() {
+  listStates.delete(currentListKey);
+  apiCache.clear();
+  window.scrollTo(0, 0);
+  loadList(true);
+}
+
 async function searchRepos(query, page, sort, signal) {
   const q = query + " is:public";
   const params = new URLSearchParams({ q, per_page: String(PAGE_SIZE), page: String(page), sort, order: "desc" });
@@ -176,13 +244,15 @@ function renderFollows() {
   };
   bar.append("已关注 " + authors.length + " 位 · 第 " + (state.group + 1) + "/" + groups + " 组 ");
   if (groups > 1) {
-    add("上一组", () => { state.group--; loadList(true); }, start === 0);
-    add("下一组", () => { state.group++; loadList(true); }, state.group === groups - 1);
+    add("上一组", () => { saveListState(); state.group--; enterList(); }, start === 0);
+    add("下一组", () => { saveListState(); state.group++; enterList(); }, state.group === groups - 1);
   }
   group.forEach(name => add("取消关注 " + name, () => {
     store.follows.delete(name);
     persist();
-    loadList(true);
+    invalidateFollowing();
+    const y = window.scrollY;
+    loadList(true).then(() => window.scrollTo(0, y));
   }));
   return { query: group.map(name => "user:" + name).join(" "), sort: "updated" };
 }
@@ -199,8 +269,7 @@ async function loadList(reset) {
   state.loading = false;
   const following = renderFollows();
   const spec = currentQuery();
-  $("#view-title").textContent = state.view === "favorites" ? "我的收藏" :
-    state.view === "following" ? "关注作者" : spec.title;
+  setViewTitle();
   if (reset) {
     state.page = 0;
     state.more = false;
@@ -546,9 +615,16 @@ function toggleAction(action, repo) {
     store.follows.has(repo.owner.login) ? store.follows.delete(repo.owner.login) : store.follows.add(repo.owner.login);
   }
   persist();
+  if (action === "fav" && state.view !== "favorites") listStates.delete("favorites");
+  if (action === "follow" && state.view !== "following") invalidateFollowing();
   renderCards();
   if (detailRepo && detailRepo.full_name === repo.full_name) openDetail(repo);
-  if ((state.view === "favorites" && action === "fav") || (state.view === "following" && action === "follow")) loadList(true);
+  if ((state.view === "favorites" && action === "fav") || (state.view === "following" && action === "follow")) {
+    listStates.delete(currentListKey);
+    if (action === "follow") invalidateFollowing();
+    const y = window.scrollY;
+    loadList(true).then(() => window.scrollTo(0, y));
+  }
 }
 
 /* ---------- 分类栏 / 视图 / 搜索 ---------- */
@@ -559,11 +635,19 @@ function renderCategories() {
   ).join("");
 }
 function switchView(view) {
-  state.group = 0;
+  saveListState();
   state.view = view;
   $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   renderCategories();
-  loadList(true);
+  enterList();
+}
+function goCategory(categoryId) {
+  saveListState();
+  state.categoryId = categoryId;
+  state.view = "discover";
+  $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === "discover"));
+  renderCategories();
+  enterList();
 }
 function doSearch(raw) {
   const text = raw.trim();
@@ -573,6 +657,7 @@ function doSearch(raw) {
     return;
   }
   notify("");
+  saveListState();
   $("#search-input").value = text;
   state.view = "search";
   state.queryLabel = text;
@@ -582,7 +667,7 @@ function doSearch(raw) {
     : text + " in:name,description,topics";
   $$(".nav-btn").forEach((b) => b.classList.remove("active"));
   renderCategories();
-  loadList(true);
+  enterList();
 }
 
 /* ---------- 设置 ---------- */
@@ -639,6 +724,7 @@ function saveSettings() {
   store.config = cfg;
   if (tokenChanged) {
     apiCache.clear();
+    listStates.clear();
     loadList(true);
   } else renderCards();
   if (detailRepo) openDetail(detailRepo);
@@ -675,15 +761,28 @@ function init() {
   }
   renderCategories();
   $("#lang-toggle").textContent = store.lang === "zh" ? "中文" : "原文";
+  currentListKey = listKey();
+  updateRefreshLabel();
   loadList(true);
+  $("#refresh-list").addEventListener("click", refreshList);
+  // 滚动时持续更新当前列表位置，切走再切回停在原位。
+  let scrollTick = false;
+  window.addEventListener("scroll", () => {
+    if (scrollTick) return;
+    scrollTick = true;
+    requestAnimationFrame(() => {
+      scrollTick = false;
+      const saved = listStates.get(currentListKey);
+      if (saved) saved.scrollY = window.scrollY;
+    });
+  }, { passive: true });
 
-  $("#brand").addEventListener("click", () => { state.categoryId = "all"; switchView("discover"); });
+  $("#brand").addEventListener("click", () => goCategory("all"));
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
   $("#category-list").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-category]");
     if (!btn) return;
-    state.categoryId = btn.dataset.category;
-    switchView("discover");
+    goCategory(btn.dataset.category);
   });
   $("#add-category").addEventListener("click", () => {
     const name = prompt("自定义标签名称（如：我的工具箱）");
@@ -695,8 +794,7 @@ function init() {
       : query.trim();
     store.customCategories.push({ name: name.trim(), query: q });
     persist();
-    state.categoryId = "custom-" + (store.customCategories.length - 1);
-    switchView("discover");
+    goCategory("custom-" + (store.customCategories.length - 1));
   });
 
   $("#search-btn").addEventListener("click", () => doSearch($("#search-input").value));
