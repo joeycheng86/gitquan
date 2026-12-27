@@ -1,0 +1,8 @@
+services:
+  gitquan:
+    build: .
+    image: gitquan:latest
+    container_name: gitquan
+    ports:
+      - "8080:80"
+    restart: unless-stopped
