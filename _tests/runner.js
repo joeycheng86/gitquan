@@ -18,7 +18,7 @@
  };
  const config=async()=>{click('#settings-btn');el('#cfg-ai-base').value='https://example.invalid/v1';el('#cfg-ai-key').value='DEMO_ONLY';el('#cfg-ai-model').value='fixture';click('#settings-save');click('#settings-close');await tick()};
  const result=async obj=>{m.pending.shift().finish({choices:[{message:{content:JSON.stringify(obj)}}]});await tick()};
- const a=repo('Alpha'),b=repo('Beta','second'),batch=Array.from({length:30},(_,i)=>repo('Test'+i,'sample'+i));
+ const a=repo('Alpha'),b=repo('Beta','second'),batch=Array.from({length:30},(_,i)=>repo('Test'+i,'sample'+i)),batch2=Array.from({length:30},(_,i)=>repo('Other'+i,'other'+i));
  try{
  await setup();await respond([a,b],90);
  report('发现页',d.querySelectorAll('.card').length===2,'模拟返回两条，显示 '+d.querySelectorAll('.card').length+' 张卡片');
@@ -83,6 +83,13 @@
  report('不完整结果明示',txt('#status').includes('部分'),'状态 '+txt('#status'));
  await setup(390);await respond([a,b]);report('手机分类入口',visible('#category-list')&&visible('#add-category'),'宽 390，分类可见 '+visible('#category-list')+'，自定义标签可见 '+visible('#add-category'));
  report('手机基础排版',d.documentElement.scrollWidth<=390,'宽 390，页面宽 '+d.documentElement.scrollWidth+'，顶栏高 '+Math.round(el('.topbar').getBoundingClientRect().height));
+ await setup();await respond(batch,100);click('#load-more');await respond(batch2,100);
+ w.scrollTo(0,1500);await tick();await tick();const savedY=w.scrollY;
+ view('hot-new');await tick();const hotLabel=txt('#refresh-list');await respond([a],90);const hotY=w.scrollY;
+ view('discover');await tick();await tick();await tick();
+ report('列表位置记忆',savedY>500&&hotY<50&&d.querySelectorAll('.card').length===60&&Math.abs(w.scrollY-savedY)<80,'发现滚到 '+Math.round(savedY)+'，热榜顶部 '+Math.round(hotY)+'，切回 '+Math.round(w.scrollY)+'，卡片 '+d.querySelectorAll('.card').length);
+ click('#refresh-list');await tick();const refreshPending=m.pending.length;await respond(batch,100);await tick();
+ report('手动刷新回第一条',refreshPending===1&&d.querySelectorAll('.card').length===30&&w.scrollY<50&&hotLabel==='刷新','刷新发请求 '+refreshPending+'，卡片 '+d.querySelectorAll('.card').length+'，滚动 '+Math.round(w.scrollY)+'，热榜按钮 '+hotLabel);
  $('#summary').textContent=pass+' 项通过，'+fail+' 项未通过';
  }catch(err){$('#summary').textContent='中断 '+err.message;}
 })();
