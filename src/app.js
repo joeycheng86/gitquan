@@ -116,6 +116,104 @@ let activeRequest = null;
 const PAGE_SIZE = 30;
 const GROUP_SIZE = 5;
 
+/* ---------- 每列表独立浏览位置，只保留本页内存中的成功结果 ---------- */
+const listStates = new Map();
+const SEARCH_HISTORY_LIMIT = 50;
+function listKey() {
+  if (state.view === "discover") return "discover:" + state.categoryId;
+  if (state.view === "search") return "search:" + state.query;
+  if (state.view === "following") return "following:" + (state.group || 0);
+  return state.view;
+}
+function listPosition() {
+  const scrollY = window.scrollY;
+  if (!scrollY) return { scrollY };
+  // 窗口跨过单列/多列断点时，同样的像素位置可能已是另一张卡片。
+  const top = navigationBottom();
+  for (const card of $("#cards").children) {
+    const rect = card.getBoundingClientRect();
+    if (rect.bottom > top && rect.top < window.innerHeight) {
+      return { scrollY, repo: card.dataset.repo, offset: rect.top - top };
+    }
+  }
+  return { scrollY };
+}
+function navigationBottom() {
+  const categories = matchMedia("(max-width:800px)").matches ? $(".sidebar").offsetHeight : 0;
+  return $(".topbar").offsetHeight + categories + $("#follow-bar").offsetHeight;
+}
+function restorePosition(position) {
+  const card = position.repo && $$("#cards .card").find(c => c.dataset.repo === position.repo);
+  const y = card ? window.scrollY + card.getBoundingClientRect().top - navigationBottom() - position.offset
+    : position.scrollY;
+  window.scrollTo(0, y);
+}
+function saveListState() {
+  // 首屏中断、报错时没有可恢复的页。翻页中断只保留已成功的部分。
+  if (!state.page && state.view !== "favorites") return;
+  listStates.set(listKey(), {
+    repos: state.repos, page: state.page, more: state.more, partial: state.partial,
+    meta: $("#result-meta").textContent, position: listPosition(),
+  });
+  // 自由输入的搜索词可能无限增加，按最近访问顺序淘汰，保留固定列表。
+  if (state.view === "search" && listStates.size > SEARCH_HISTORY_LIMIT) {
+    const searches = [...listStates.keys()].filter(key => key.startsWith("search:"));
+    if (searches.length > SEARCH_HISTORY_LIMIT) listStates.delete(searches[0]);
+  }
+}
+function updateRefreshLabel() {
+  $("#refresh-list").textContent = state.view === "discover" ? "换一批" : "刷新";
+}
+function setViewTitle() {
+  $("#view-title").textContent = state.view === "favorites" ? "我的收藏" :
+    state.view === "following" ? "关注作者" : currentQuery().title;
+  updateRefreshLabel();
+}
+// 进入（或切回）一个列表：有保存状态就原位恢复，没有才从头加载。
+function enterList() {
+  const key = listKey();
+  const saved = listStates.get(key);
+  if (!saved) {
+    window.scrollTo(0, 0);
+    loadList(true);
+    return;
+  }
+  listStates.delete(key);
+  requestId++;
+  activeRequest?.abort();
+  state.loading = false;
+  state.repos = saved.repos;
+  state.page = saved.page;
+  state.more = saved.more;
+  state.partial = saved.partial;
+  $("#rate-banner").classList.add("hidden");
+  renderFollows();
+  setViewTitle();
+  renderCards();
+  $("#result-meta").textContent = saved.meta;
+  showResultStatus();
+  $("#retry").classList.add("hidden");
+  const more = $("#load-more");
+  more.disabled = !state.more;
+  more.classList.toggle("hidden", !state.more);
+  // 同步恢复，下一次导航即可准确读取当前位置。
+  restorePosition(saved.position);
+}
+// 收藏/关注数据变了，对应列表的保存状态作废，下次进入重新读。
+function invalidateFollowing() {
+  for (const key of [...listStates.keys()]) if (key.startsWith("following:")) listStates.delete(key);
+  state.group = Math.max(0, Math.min(state.group, Math.ceil(store.follows.size / GROUP_SIZE) - 1));
+}
+function refreshList() {
+  window.scrollTo(0, 0);
+  loadList(true, { refresh: true });
+}
+function showResultStatus() {
+  if (state.partial) setStatus("GitHub 仅返回部分匹配结果，可稍后重新检索。");
+  else if (state.repos.length) setStatus("");
+  else setStatus(state.view === "favorites" ? "还没有收藏。点卡片上的「收藏」即可保存。" : "没有匹配的公开项目。");
+}
+
 async function searchRepos(query, page, sort, signal) {
   const q = query + " is:public";
   const params = new URLSearchParams({ q, per_page: String(PAGE_SIZE), page: String(page), sort, order: "desc" });
@@ -125,7 +223,7 @@ async function searchRepos(query, page, sort, signal) {
   const headers = { Accept: "application/vnd.github+json" };
   if (store.config.githubToken) headers.Authorization = "Bearer " + store.config.githubToken;
   const res = await fetch("https://api.github.com/search/repositories?" + key,
-    { headers, signal, redirect: "error", credentials: "omit" });
+    { headers, signal, redirect: "error", credentials: "omit", cache: "no-store" });
   if (signal.aborted) throw new Error("已取消");
   if (!res.ok) {
     const retry = Number(res.headers.get("retry-after"));
@@ -150,7 +248,7 @@ async function searchRepos(query, page, sort, signal) {
   };
   if (!result.partial) {
     if (apiCache.size >= 50) apiCache.delete(apiCache.keys().next().value);
-    apiCache.set(key, { at: Date.now(), data: result });
+    apiCache.set(key, { at: Date.now(), query, sort, data: result });
   }
   return result;
 }
@@ -161,7 +259,6 @@ function renderFollows() {
   if (state.view !== "following") return;
   const authors = Array.from(store.follows);
   const groups = Math.ceil(authors.length / GROUP_SIZE);
-  state.group = Math.max(0, Math.min(state.group || 0, groups - 1));
   if (!authors.length) return;
   const start = state.group * GROUP_SIZE;
   const group = authors.slice(start, start + GROUP_SIZE);
@@ -174,20 +271,23 @@ function renderFollows() {
     button.addEventListener("click", action);
     bar.append(button);
   };
-  bar.append("已关注 " + authors.length + " 位 · 第 " + (state.group + 1) + "/" + groups + " 组 ");
+  bar.scrollLeft = 0;
+  const label = "已关注 " + authors.length + " 位 · 第 " + (state.group + 1) + "/" + groups + " 组 ";
   if (groups > 1) {
-    add("上一组", () => { state.group--; loadList(true); }, start === 0);
-    add("下一组", () => { state.group++; loadList(true); }, state.group === groups - 1);
+    add("上一组", () => { saveListState(); state.group--; enterList(); }, start === 0);
+    add("下一组", () => { saveListState(); state.group++; enterList(); }, state.group === groups - 1);
   }
+  bar.append(label);
   group.forEach(name => add("取消关注 " + name, () => {
     store.follows.delete(name);
     persist();
-    loadList(true);
+    invalidateFollowing();
+    loadList(true, { position: listPosition() });
   }));
   return { query: group.map(name => "user:" + name).join(" "), sort: "updated" };
 }
 
-async function loadList(reset) {
+async function loadList(reset, { refresh = false, position } = {}) {
   if (!reset && (state.loading || !state.more)) return;
   const id = ++requestId;
   activeRequest?.abort();
@@ -199,8 +299,7 @@ async function loadList(reset) {
   state.loading = false;
   const following = renderFollows();
   const spec = currentQuery();
-  $("#view-title").textContent = state.view === "favorites" ? "我的收藏" :
-    state.view === "following" ? "关注作者" : spec.title;
+  setViewTitle();
   if (reset) {
     state.page = 0;
     state.more = false;
@@ -213,7 +312,8 @@ async function loadList(reset) {
     state.repos = Array.from(store.favorites.values());
     renderCards();
     $("#result-meta").textContent = "本地快照 " + state.repos.length + " 个";
-    setStatus(state.repos.length ? "" : "还没有收藏。点卡片上的「收藏」即可保存。");
+    showResultStatus();
+    if (position) restorePosition(position);
     return;
   }
   if (state.view === "following" && !following) {
@@ -221,6 +321,11 @@ async function loadList(reset) {
     return;
   }
   const {query, sort} = following || spec;
+  if (refresh) {
+    for (const [key, entry] of apiCache) {
+      if (entry.query === query && entry.sort === sort) apiCache.delete(key);
+    }
+  }
   const page = state.page + 1;
   const controller = activeRequest = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
@@ -241,10 +346,10 @@ async function loadList(reset) {
     renderCards();
     $("#result-meta").textContent = (following ? "本组" : "") + "已显示 " + state.repos.length +
       " 个 · 匹配约 " + fmtNum(data.count) + (data.count > 1000 ? "（最多浏览前 1000 个）" : "");
-    setStatus(state.partial ? "GitHub 仅返回部分匹配结果，可稍后重新检索。" :
-      state.repos.length ? "" : "没有匹配的公开项目。");
+    showResultStatus();
     more.disabled = !state.more;
     more.classList.toggle("hidden", !state.more);
+    if (position) restorePosition(position);
   } catch (e) {
     if (id !== requestId) return;
     setStatus(controller.signal.aborted ? "加载超时，请检查网络后重试。" : e.message, true);
@@ -546,9 +651,12 @@ function toggleAction(action, repo) {
     store.follows.has(repo.owner.login) ? store.follows.delete(repo.owner.login) : store.follows.add(repo.owner.login);
   }
   persist();
-  renderCards();
+  if (action === "fav") listStates.delete("favorites");
+  if (action === "follow") invalidateFollowing();
+  if ((state.view === "favorites" && action === "fav") || (state.view === "following" && action === "follow")) {
+    loadList(true, { position: listPosition() });
+  } else renderCards();
   if (detailRepo && detailRepo.full_name === repo.full_name) openDetail(repo);
-  if ((state.view === "favorites" && action === "fav") || (state.view === "following" && action === "follow")) loadList(true);
 }
 
 /* ---------- 分类栏 / 视图 / 搜索 ---------- */
@@ -558,12 +666,13 @@ function renderCategories() {
     + '" data-category="' + esc(c.id) + '" type="button">' + esc(c.name) + "</button>"
   ).join("");
 }
-function switchView(view) {
-  state.group = 0;
+function switchView(view, categoryId = state.categoryId) {
+  saveListState();
+  state.categoryId = categoryId;
   state.view = view;
   $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   renderCategories();
-  loadList(true);
+  enterList();
 }
 function doSearch(raw) {
   const text = raw.trim();
@@ -573,6 +682,7 @@ function doSearch(raw) {
     return;
   }
   notify("");
+  saveListState();
   $("#search-input").value = text;
   state.view = "search";
   state.queryLabel = text;
@@ -582,7 +692,7 @@ function doSearch(raw) {
     : text + " in:name,description,topics";
   $$(".nav-btn").forEach((b) => b.classList.remove("active"));
   renderCategories();
-  loadList(true);
+  enterList();
 }
 
 /* ---------- 设置 ---------- */
@@ -639,6 +749,7 @@ function saveSettings() {
   store.config = cfg;
   if (tokenChanged) {
     apiCache.clear();
+    listStates.clear();
     loadList(true);
   } else renderCards();
   if (detailRepo) openDetail(detailRepo);
@@ -674,16 +785,23 @@ function init() {
     notify("无法清理旧配置或缓存，请检查站点存储权限。");
   }
   renderCategories();
+  const header = $(".topbar"), sidebar = $(".sidebar");
+  const sizes = new ResizeObserver(() => {
+    const style = document.documentElement.style;
+    style.setProperty("--header-height", header.offsetHeight + "px");
+    style.setProperty("--sidebar-height", sidebar.offsetHeight + "px");
+  });
+  sizes.observe(header);
+  sizes.observe(sidebar);
   $("#lang-toggle").textContent = store.lang === "zh" ? "中文" : "原文";
   loadList(true);
-
-  $("#brand").addEventListener("click", () => { state.categoryId = "all"; switchView("discover"); });
+  $("#refresh-list").addEventListener("click", refreshList);
+  $("#brand").addEventListener("click", () => switchView("discover", "all"));
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
   $("#category-list").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-category]");
     if (!btn) return;
-    state.categoryId = btn.dataset.category;
-    switchView("discover");
+    switchView("discover", btn.dataset.category);
   });
   $("#add-category").addEventListener("click", () => {
     const name = prompt("自定义标签名称（如：我的工具箱）");
@@ -695,8 +813,7 @@ function init() {
       : query.trim();
     store.customCategories.push({ name: name.trim(), query: q });
     persist();
-    state.categoryId = "custom-" + (store.customCategories.length - 1);
-    switchView("discover");
+    switchView("discover", "custom-" + (store.customCategories.length - 1));
   });
 
   $("#search-btn").addEventListener("click", () => doSearch($("#search-input").value));

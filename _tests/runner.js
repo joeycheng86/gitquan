@@ -18,7 +18,7 @@
  };
  const config=async()=>{click('#settings-btn');el('#cfg-ai-base').value='https://example.invalid/v1';el('#cfg-ai-key').value='DEMO_ONLY';el('#cfg-ai-model').value='fixture';click('#settings-save');click('#settings-close');await tick()};
  const result=async obj=>{m.pending.shift().finish({choices:[{message:{content:JSON.stringify(obj)}}]});await tick()};
- const a=repo('Alpha'),b=repo('Beta','second'),batch=Array.from({length:30},(_,i)=>repo('Test'+i,'sample'+i));
+ const a=repo('Alpha'),b=repo('Beta','second'),batch=Array.from({length:30},(_,i)=>repo('Test'+i,'sample'+i)),batch2=Array.from({length:30},(_,i)=>repo('Other'+i,'other'+i));
  try{
  await setup();await respond([a,b],90);
  report('发现页',d.querySelectorAll('.card').length===2,'模拟返回两条，显示 '+d.querySelectorAll('.card').length+' 张卡片');
@@ -48,7 +48,7 @@
  report('嵌套弹窗按一次 Esc',visible('#detail-overlay')&&!visible('#settings-overlay'),'设置可见 '+visible('#settings-overlay')+'，详情可见 '+visible('#detail-overlay'));
  await setup();await respond([a],90);el('#search-input').value='alpha';click('#search-btn');await tick();m.pending.shift().finish({message:'Rate limited'},403,{'x-ratelimit-remaining':'0','x-ratelimit-reset':String(Math.floor(Date.now()/1000)+40)});await tick();
  report('限流横幅出现',visible('#rate-banner'),'HTTP 403 且剩余额度为 0');
- view('discover');await tick();report('缓存结果与限流提示',!txt('#rate-banner').includes('5000'),'复用缓存，横幅仍可见 '+visible('#rate-banner')+'，含 5000 次/小时 '+txt('#rate-banner').includes('5000'));
+ view('discover');await tick();report('缓存结果与限流提示',!visible('#rate-banner')&&!visible('#retry')&&txt('.card-title')==='Alpha','切回成功列表，限流横幅可见 '+visible('#rate-banner'));
  
  await setup();await respond([a,b,{...a,private:true,full_name:'hidden/test'},{...b,visibility:'internal',full_name:'internal/test'},{...a,private:undefined,full_name:'unknown/test'}]);
  report('仅公开仓库',d.querySelectorAll('.card').length===2&&m.requests[0].q.endsWith('is:public'),'公开 2 个、私有或不明 3 个，显示 '+d.querySelectorAll('.card').length);
@@ -83,6 +83,77 @@
  report('不完整结果明示',txt('#status').includes('部分'),'状态 '+txt('#status'));
  await setup(390);await respond([a,b]);report('手机分类入口',visible('#category-list')&&visible('#add-category'),'宽 390，分类可见 '+visible('#category-list')+'，自定义标签可见 '+visible('#add-category'));
  report('手机基础排版',d.documentElement.scrollWidth<=390,'宽 390，页面宽 '+d.documentElement.scrollWidth+'，顶栏高 '+Math.round(el('.topbar').getBoundingClientRect().height));
+ await setup();await respond(batch,100);click('#load-more');await respond(batch2,100);
+ w.scrollTo(0,1500);await tick();await tick();const savedY=w.scrollY;
+ view('hot-new');await tick();const hotLabel=txt('#refresh-list');await respond([a],90);const hotY=w.scrollY;
+ view('discover');await tick();await tick();await tick();
+ report('列表位置记忆',savedY>500&&hotY<50&&d.querySelectorAll('.card').length===60&&Math.abs(w.scrollY-savedY)<80,'发现滚到 '+Math.round(savedY)+'，热榜顶部 '+Math.round(hotY)+'，切回 '+Math.round(w.scrollY)+'，卡片 '+d.querySelectorAll('.card').length);
+ click('#refresh-list');await tick();const refreshPending=m.pending.length;await respond(batch,100);await tick();
+ report('手动刷新回第一条',refreshPending===1&&d.querySelectorAll('.card').length===30&&w.scrollY<50&&hotLabel==='刷新','刷新发请求 '+refreshPending+'，卡片 '+d.querySelectorAll('.card').length+'，滚动 '+Math.round(w.scrollY)+'，热榜按钮 '+hotLabel);
+ // 迟到的响应仍由 fixture 交付，确保取消请求后也不会污染当前列表。
+ await setup();const first=m.pending.shift();view('favorites');view('discover');
+ if(m.pending.length)await respond([b]);
+ first.finish({items:[a],total_count:1});await tick();
+ report('首屏中途离开再返回',m.requests.length===2&&txt('.card-title')==='Beta'&&!txt('#status').includes('加载'),'请求 '+m.requests.length+' 次，显示 '+txt('.card-title')+'，状态 '+txt('#status'));
+ await setup();m.pending.shift().finish({},500);await tick();view('favorites');view('discover');
+ if(m.pending.length)await respond([b]);
+ report('首屏报错后重进',txt('.card-title')==='Beta'&&!visible('#retry'),'显示 '+txt('.card-title')+'，状态 '+txt('#status'));
+ await setup();await respond(batch,100);click('#load-more');const late=m.pending.shift();
+ view('favorites');view('discover');late.finish({items:[a],total_count:100});await tick();
+ const ready=visible('#load-more')&&!txt('#status').includes('加载')&&d.querySelectorAll('.card').length===30;
+ click('#load-more');await respond(batch2,100);
+ report('分页中断后续读',ready&&m.requests.map(r=>r.page).join(',')==='1,2,2'&&d.querySelectorAll('.card').length===60,'恢复后可继续 '+ready+'，页码 '+m.requests.map(r=>r.page).join(','));
+ w.scrollTo(0,1500);view('hot-new');await respond(batch);w.scrollTo(0,700);
+ view('discover');view('hot-new');await tick();view('discover');await tick();
+ report('连续切页不串位置',w.scrollY===1500&&m.pending.length===0,'发现预期 1500，实际 '+w.scrollY);
+ const search=text=>{el('#search-input').value=text;click('#search-btn')};
+ await setup();await respond(batch);search('one');await respond(batch);w.scrollTo(0,800);
+ search('two');await respond(batch2);w.scrollTo(0,1200);search('one');await tick();
+ report('搜索词分别记忆',txt('.card-title')==='Test0'&&w.scrollY===800&&m.pending.length===0,'搜索 one，显示 '+txt('.card-title')+'，位置 '+w.scrollY);
+ await setup();await respond(batch);w.scrollTo(0,900);
+ click('[data-category=proxy]');await respond(batch2);w.scrollTo(0,1400);
+ click('[data-category=all]');const allY=w.scrollY;
+ click('#refresh-list');await respond([a]);click('[data-category=proxy]');await tick();
+ report('刷新当前分类保留其他分类',allY===900&&w.scrollY===1400&&txt('.card-title')==='Other0'&&m.requests.length===3,'全部 '+allY+'，代理工具 '+w.scrollY+'，请求 '+m.requests.length+' 次');
+ await setup();await respond(batch);
+ for(let i=1;i<=18;i++)click('.card:nth-child('+i+') [data-action=fav]');
+ view('favorites');w.scrollTo(0,600);view('discover');view('favorites');await tick();
+ const favY=w.scrollY;view('discover');click('[data-action=fav]');view('favorites');
+ report('收藏位置与移除',favY===600&&d.querySelectorAll('.card').length===17&&txt('.card-title')==='Test1','恢复位置 '+favY+'，移除后首项 '+txt('.card-title'));
+ await setup(390);await respond(batch);
+ for(let i=1;i<=6;i++)click('.card:nth-child('+i+') [data-action=follow]');
+ const followBtn=label=>Array.from(d.querySelectorAll('#follow-bar button')).find(btn=>btn.textContent===label).click();
+ view('following');await respond(batch);w.scrollTo(0,600);await tick();
+ const nextRect=el('#follow-bar button:nth-child(2)').getBoundingClientRect();
+ report('手机深处可换关注组',d.elementFromPoint(nextRect.left+8,nextRect.top+8)?.textContent==='下一组','下一组按钮距顶部 '+Math.round(nextRect.top));
+ followBtn('下一组');await respond(batch2);w.scrollTo(0,900);
+ followBtn('上一组');await tick();const groupY=w.scrollY;followBtn('下一组');await tick();
+ report('各关注组分别记忆',groupY===600&&w.scrollY===900&&txt('.card-title')==='Other0'&&!m.pending.length,'第一组 '+groupY+'，第二组 '+w.scrollY);
+ followBtn('取消关注 sample5');await tick();if(m.pending.length)await respond(batch);
+ w.scrollTo(0,1200);view('discover');await tick();view('following');await tick();
+ report('删除末组后位置归属',txt('#follow-bar').includes('1/1')&&w.scrollY===1200&&!m.pending.length,'剩余一组，预期 1200，实际 '+w.scrollY);
+ w.scrollTo(0,850);followBtn('取消关注 sample4');view('discover');w.scrollTo(0,1600);await respond([a]);
+ report('迟到的取消关注请求',w.scrollY===1600&&txt('.card-title')==='Test0','发现页位置 '+w.scrollY+'，首项 '+txt('.card-title'));
+ await setup();await respond(batch);view('hot-new');await respond(batch2);view('discover');await tick();
+ click('#settings-btn');el('#cfg-github-token').value='SIMULATION';click('#settings-save');await respond([a]);view('hot-new');
+ report('切换令牌不恢复旧结果',m.pending.length===1&&!el('.card'),'重新请求 '+m.pending.length+' 次，旧卡片 '+txt('.card-title'));
+ const hittable=sel=>{
+   const node=el(sel),rect=node.getBoundingClientRect();
+   return node.contains(d.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+ };
+ for(const width of [390,1180]){
+   await setup(width);await respond(batch,100);w.scrollTo(0,1500);await tick();
+   const nav=hittable('[data-view=hot-new]'),category=hittable('[data-category=proxy]');
+   view('hot-new');await respond(batch2);view('discover');await tick();
+   report(width+'px 深处可切页',nav&&category&&w.scrollY===1500&&d.documentElement.scrollWidth<=width,'导航可点 '+nav+'，分类可点 '+category+'，返回位置 '+w.scrollY);
+ }
+ await setup(1180);await respond(batch,100);w.scrollTo(0,1800);await tick();
+ const top=()=>el('.topbar').offsetHeight+(w.innerWidth<=800?el('.sidebar').offsetHeight:0);
+ const anchor=Array.from(d.querySelectorAll('.card')).find(c=>c.getBoundingClientRect().bottom>top());
+ const offset=anchor.getBoundingClientRect().top-top(),name=anchor.dataset.repo;
+ view('favorites');frame.width=390;await tick();await tick();view('discover');await tick();
+ const delta=Math.abs(el('[data-repo="'+name+'"]').getBoundingClientRect().top-top()-offset);
+ report('多列切单列仍定位同一项目',w.innerWidth<=390&&delta<=2,'项目 '+name+'，偏差 '+delta+' px');
  $('#summary').textContent=pass+' 项通过，'+fail+' 项未通过';
  }catch(err){$('#summary').textContent='中断 '+err.message;}
 })();
