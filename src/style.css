@@ -49,6 +49,7 @@ button{font:inherit;cursor:pointer}
 .content-head{display:flex;align-items:baseline;gap:14px}
 .content-head h1{font-size:21px;margin:2px 0 12px}
 .result-meta{color:var(--muted);font-size:13px}
+#refresh-list{margin-left:auto;margin-top:0}
 .status{color:var(--muted);padding:8px 2px}
 .status.error{color:#b42318}
 
