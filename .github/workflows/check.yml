@@ -22,7 +22,10 @@ jobs:
           trap 'docker compose down --remove-orphans' EXIT
           docker compose up -d --build
           base=http://127.0.0.1:8080
-          curl --retry 8 --retry-connrefused -fsS "$base/" | cmp - index.html
+          # A published port can accept TCP before nginx is ready to return HTTP.
+          curl --retry 12 --retry-all-errors --retry-delay 1 --max-time 5 \
+            -fsS "$base/" -o "$RUNNER_TEMP/home.html"
+          cmp "$RUNNER_TEMP/home.html" index.html
           for asset in index.html src/style.css src/app.js LICENSE; do
             curl -fsS "$base/$asset" | cmp - "$asset"
           done
