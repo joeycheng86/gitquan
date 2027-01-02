@@ -2,6 +2,8 @@
 (() => {
   // 固定随机顺序。旧交互用例只提供兴趣候选，探索通道返回空集。
   Math.random=()=>0.999999;
+  // 此处用内存模拟单页存储并同步触发操作。跨页互斥用 storage.py 在真实浏览器中验证。
+  Object.defineProperty(navigator,"locks",{value:undefined});
   const data=new Map(),pending=[],requests=[],notices=[];
   let rejectWrites=false;
   Object.defineProperty(window,"localStorage",{value:{

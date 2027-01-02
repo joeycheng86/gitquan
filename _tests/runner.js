@@ -32,8 +32,8 @@
  await setup();await respond([a],100);click('[data-category=proxy]');await tick();m.pending.shift().finish({message:'Validation failed'},422);await tick();
  const before=!!el('.card');if(before)click('.card-title');await tick();
  report('分类请求失败',!before,'错误 '+txt('#status')+'，旧卡片 '+txt('.card-title')+'，可打开 '+visible('#detail-overlay'));
- await setup();await respond(batch,100);click('#load-more');click('#load-more');await respond(batch,100);click('#load-more');await tick();
- const pages=m.requests.map(x=>x.page).join(' → ');report('连续加载更多',pages==='1 → 2 → 3','发出的页码 '+pages);
+ await setup();await respond([a]);view('hot-stars');await respond(batch,100);click('#load-more');click('#load-more');await respond(batch2,100);click('#load-more');await tick();
+ const pages=m.requests.slice(1).map(x=>x.page).join(' → ');report('固定查询连续加载更多',pages==='1 → 2 → 3','发出的页码 '+pages);
  await setup();await respond(batch,100);view('following');await tick();
  report('无关注作者',!visible('#load-more')&&txt('#view-title').includes('关注'),'标题 '+txt('#view-title')+'，加载更多 '+visible('#load-more'));
  await setup();await respond([a,b]);click('.topic');await tick();report('标签跳转',/^topic:demo( is:public)?$/.test(m.pending[0]?.q),'点击标签后 q = '+m.pending[0]?.q);
@@ -78,7 +78,7 @@
  report('第 11 位作者可检索',groups.length===3&&groups[2].includes('user:sample10')&&groups.every(q=>!q.includes(' OR ')),'组数 '+groups.length);
  await setup();await respond(batch,80);click('#load-more');m.pending.shift().finish({},500);await tick();
  if(visible('#retry'))click('#retry');
- report('失败后重试原页',m.requests.map(r=>r.page).join(',')==='1,2,2'&&d.querySelectorAll('.card').length===30,'页码 '+m.requests.map(r=>r.page).join(','));
+ report('换主题从首页开始，失败后重试原查询',m.requests.map(r=>r.page).join(',')==='1,1,1'&&m.requests[0].q!==m.requests[1].q&&m.requests[1].q===m.requests[2].q&&d.querySelectorAll('.card').length===30,'页码 '+m.requests.map(r=>r.page).join(','));
  await setup();m.pending.shift().finish({items:[a],total_count:30,incomplete_results:true});await tick();
  report('不完整结果明示',txt('#status').includes('部分'),'状态 '+txt('#status'));
  await setup(390);await respond([a,b]);report('手机分类入口',visible('#category-list')&&visible('#add-category'),'宽 390，分类可见 '+visible('#category-list')+'，自定义标签可见 '+visible('#add-category'));
@@ -102,7 +102,7 @@
  view('favorites');view('discover');late.finish({items:[a],total_count:100});await tick();
  const ready=visible('#load-more')&&!txt('#status').includes('加载')&&d.querySelectorAll('.card').length===30;
  click('#load-more');await respond(batch2,100);
- report('分页中断后续读',ready&&m.requests.map(r=>r.page).join(',')==='1,2,2'&&d.querySelectorAll('.card').length===60,'恢复后可继续 '+ready+'，页码 '+m.requests.map(r=>r.page).join(','));
+ report('分页中断后续读',ready&&m.requests.map(r=>r.page).join(',')==='1,1,1'&&m.requests[0].q!==m.requests[1].q&&m.requests[1].q===m.requests[2].q&&d.querySelectorAll('.card').length===60,'恢复后可继续 '+ready+'，页码 '+m.requests.map(r=>r.page).join(','));
  w.scrollTo(0,1500);view('hot-new');await respond(batch);w.scrollTo(0,700);
  view('discover');view('hot-new');await tick();view('discover');await tick();
  report('连续切页不串位置',w.scrollY===1500&&m.pending.length===0,'发现预期 1500，实际 '+w.scrollY);
