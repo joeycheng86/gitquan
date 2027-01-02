@@ -287,6 +287,73 @@ function renderFollows() {
   return { query: group.map(name => "user:" + name).join(" "), sort: "updated" };
 }
 
+const interests = ["cli","self-hosted","developer-tools","machine-learning","frontend","database"];
+const explore = ["visualization","education","music","astronomy","accessibility","maps","robotics"];
+const topicsOf = r => (r?.topics || []).filter(t => /^[a-z0-9-]{1,50}$/.test(t)).slice(0, 8);
+function profile() {
+  const weights = new Map();
+  function add(repo, n) {
+    for (const t of topicsOf(repo)) weights.set(t, (weights.get(t) || 0) + n);
+  }
+  for (const repo of store.favorites.values()) add(repo, 3);
+  for (const r of list("likedTopics")) if (store.likes.has(r.full_name)) add(r, 2);
+  for (const r of list("dismissed")) add(r, -6);
+  return weights;
+}
+
+async function discover(page, signal) {
+  const weights = profile();
+  const preferred = [...weights.keys()].filter(t => weights.get(t)>0)
+    .sort((a,b) => weights.get(b)-weights.get(a)).slice(0,6);
+  const viable = pool => pool.filter(t => !(weights.get(t)<0));
+  const turn = Number(LS.get("turn",0)) || 0;
+  const pick = pool => pool.length ? pool[turn % pool.length] : null;
+  const focus = pick(preferred) || pick(viable(interests));
+  const extra = pick(viable(explore).filter(t => !preferred.includes(t) && t!==focus));
+  const query = (topic,min) => (topic ? "topic:"+topic+" " : "")+"archived:false stars:>"+min;
+  const result = await Promise.allSettled([
+    searchRepos(query(focus,pick([20,100,500,50,250])),page,"updated",signal),
+    searchRepos(query(extra,5),page,"updated",signal)
+  ]);
+  if (signal.aborted) throw new Error("已取消");
+  const failed = result.find(r=>r.status==="rejected");
+  if (failed && !result.some(r=>r.value?.items.length)) throw failed.reason;
+  const now = Date.now();
+  const history = list("history").filter(x => x && now-x.at < 14*86400000);
+  const excluded = new Set([...history,...list("dismissed"),...state.repos].map(x=>x.full_name));
+  const rank = r => topicsOf(r).reduce((n,t)=>n+(weights.get(t)||0),0);
+  let evergreen = 0;
+  const items = [];
+  function take(index, limit) {
+    const pool = result[index].value?.items || [];
+    const ranked = pool.map(r=>({r, score:rank(r)+Math.random()})).sort((a,b)=>b.score-a.score);
+    for (const {r} of ranked) {
+      if (!limit || excluded.has(r.full_name)) continue;
+      const classic = r.stargazers_count>=20000;
+      if (classic && evergreen>=3) continue;
+      if (classic) evergreen++;
+      const related = topicsOf(r).find(t=>weights.get(t)>0);
+      const reason = index ? "探索新领域" : related ? "收藏或点赞相关 · #"+related : "兴趣发现";
+      items.push({...r, reason:reason+(classic?" · 常青":"")});
+      excluded.add(r.full_name);
+      limit--;
+    }
+  }
+  take(0,21);
+  take(1,9);
+  take(0,30-items.length);
+  take(1,30-items.length);
+  for (let i=items.length-1;i>0;i--) {
+    const j=Math.floor(Math.random()*(i+1));
+    [items[i],items[j]]=[items[j],items[i]];
+  }
+  LS.set("turn",turn+1);
+  if (!LS.set("history",history.concat(items.map(r=>({full_name:r.full_name,at:now})))))
+    notify("存储空间不足，可能再次看到这些项目。");
+  return {items, partial:result.some(r=>!r.value || r.value.partial)};
+}
+
+
 async function loadList(reset, { refresh = false, position } = {}) {
   if (!reset && (state.loading || !state.more)) return;
   const id = ++requestId;
@@ -323,7 +390,7 @@ async function loadList(reset, { refresh = false, position } = {}) {
   const {query, sort} = following || spec;
   if (refresh) {
     for (const [key, entry] of apiCache) {
-      if (entry.query === query && entry.sort === sort) apiCache.delete(key);
+      if ((state.view==="discover" && state.categoryId==="all" && entry.sort==="updated") || entry.query === query && entry.sort === sort) apiCache.delete(key);
     }
   }
   const page = state.page + 1;
@@ -332,7 +399,8 @@ async function loadList(reset, { refresh = false, position } = {}) {
   state.loading = true;
   setStatus(reset ? "加载中…" : "加载更多…");
   try {
-    const data = await searchRepos(query, page, sort, controller.signal);
+    const feed = state.view==="discover" && state.categoryId==="all";
+    const data = feed ? await discover(page,controller.signal) : await searchRepos(query, page, sort, controller.signal);
     if (id !== requestId) return;
     const seen = new Set(state.repos.map(r => r.full_name));
     const offset = (page - 1) * PAGE_SIZE;
@@ -342,11 +410,12 @@ async function loadList(reset, { refresh = false, position } = {}) {
     }
     state.page = page;
     state.partial ||= data.partial;
-    state.more = data.rawCount === PAGE_SIZE && page * PAGE_SIZE < Math.min(data.count, 1000);
+    state.more = feed ? page < 33 : data.rawCount === PAGE_SIZE && page * PAGE_SIZE < Math.min(data.count, 1000);
     renderCards();
-    $("#result-meta").textContent = (following ? "本组" : "") + "已显示 " + state.repos.length +
+    $("#result-meta").textContent = feed ? "随机发现 · 已显示 "+state.repos.length+" 个" : (following ? "本组" : "") + "已显示 " + state.repos.length +
       " 个 · 匹配约 " + fmtNum(data.count) + (data.count > 1000 ? "（最多浏览前 1000 个）" : "");
     showResultStatus();
+    if (feed && !data.items.length) setStatus("本批没有新项目，试试换一批或加载更多。");
     more.disabled = !state.more;
     more.classList.toggle("hidden", !state.more);
     if (position) restorePosition(position);
@@ -392,6 +461,7 @@ function cardHtml(repo, cache) {
   return '<article tabindex="0" class="card" data-repo="' + esc(repo.full_name) + '">'
     + '<div class="card-head"><img class="avatar" src="' + esc(safeLink(repo.owner.avatar_url)) + '" alt="" loading="lazy">'
     + '<span class="card-owner">' + esc(repo.owner.login) + "</span></div>"
+    + (repo.reason ? '<small class="reason">'+esc(repo.reason)+'</small>' : "")
     + '<h3 class="card-title">' + esc(repo.name) + "</h3>"
     + (translated ? '<p class="card-translated">' + esc(translated) + "</p>" : "")
     + '<p class="card-desc">' + esc(repo.description || "（暂无描述）") + "</p>"
@@ -402,6 +472,7 @@ function cardHtml(repo, cache) {
     + '<button class="action-btn' + (liked ? " on" : "") + '" data-action="like" type="button">' + (liked ? "♥ 已赞" : "♡ 点赞") + "</button>"
     + '<button class="action-btn' + (fav ? " on" : "") + '" data-action="fav" type="button">' + (fav ? "★ 已收藏" : "☆ 收藏") + "</button>"
     + '<button class="action-btn' + (followed ? " on" : "") + '" data-action="follow" type="button">' + (followed ? "已关注" : "关注作者") + "</button>"
+    + (repo.reason ? '<button class="action-btn" data-action="skip" type="button">不感兴趣</button>' : "")
     + "</div></article>";
 }
 function renderCards() {
@@ -641,8 +712,20 @@ function closeDetail() {
 
 /* ---------- 点赞 / 收藏 / 关注 ---------- */
 function toggleAction(action, repo) {
+  const hint = {full_name:repo.full_name, topics:topicsOf(repo)};
+  if (action === "skip") {
+    if (!LS.set("dismissed",[hint,...list("dismissed")].slice(0,200))) notify("未能保存反馈");
+    state.repos = state.repos.filter(r=>r!==repo);
+    $("#result-meta").textContent = "随机发现 · 已显示 "+state.repos.length+" 个";
+    renderCards();
+    if (!state.repos.length) setStatus("已隐藏，点击换一批继续。");
+    return;
+  }
   if (action === "like") {
     store.likes.has(repo.full_name) ? store.likes.delete(repo.full_name) : store.likes.add(repo.full_name);
+    const hints = list("likedTopics").filter(r=>r.full_name!==repo.full_name);
+    if (store.likes.has(repo.full_name)) hints.push(hint);
+    if (!LS.set("likedTopics",hints)) notify("未能保存点赞主题");
   } else if (action === "fav") {
     store.favorites.has(repo.full_name)
       ? store.favorites.delete(repo.full_name)
