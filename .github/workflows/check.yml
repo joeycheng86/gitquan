@@ -1,0 +1,38 @@
+name: Browser and Docker
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build, serve and compare static assets
+        run: |
+          set -euo pipefail
+          docker compose config -q
+          trap 'docker compose down --remove-orphans' EXIT
+          docker compose up -d --build
+          base=http://127.0.0.1:8080
+          curl --retry 8 --retry-connrefused -fsS "$base/" | cmp - index.html
+          for asset in index.html src/style.css src/app.js LICENSE; do
+            curl -fsS "$base/$asset" | cmp - "$asset"
+          done
+          docker compose ps
+      - name: Run isolated browser tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/check"
+          source "$RUNNER_TEMP/check/bin/activate"
+          python -m pip install playwright==1.66.0
+          export EDGE_PATH="$(command -v google-chrome)"
+          test -x "$EDGE_PATH"
+          python _tests/storage.py
+          python _tests/discovery.py

@@ -1,0 +1,7 @@
+*
+!index.html
+!LICENSE
+!src/
+src/*
+!src/app.js
+!src/style.css

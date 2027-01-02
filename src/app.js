@@ -22,22 +22,78 @@ const LS = {
     catch { return false; }
   },
 };
-const list = key => { const value = LS.get(key, []); return Array.isArray(value) ? value : []; };
+// 存储故障时允许本页继续浏览，但绝不拿临时副本覆盖其他标签页的持久数据。
+const temporaryLists = new Map();
+function list(key) {
+  const value = temporaryLists.get(key) ?? LS.get(key, []);
+  return Array.isArray(value) ? value : [];
+}
 const isPublic = repo => repo?.private === false && (repo.visibility === undefined || repo.visibility === "public");
 const store = {
-  likes: new Set(list("likes")),
-  favorites: new Map(list("favorites").filter(item => Array.isArray(item) &&
-    typeof item[0] === "string" && item[1]?.full_name === item[0] && item[1].owner?.login)),
-  follows: new Set(list("follows").filter(name => /^[a-z0-9-]{1,39}$/i.test(name))),
-  customCategories: list("customCategories").filter(c => c?.name && typeof c.query === "string"),
   config: { githubToken: "", aiBase: "", aiKey: "", aiModel: "" },
-  lang: LS.get("lang", "zh") === "original" ? "original" : "zh",
 };
-function persist() {
-  const ok = [LS.set("likes", [...store.likes]), LS.set("favorites", [...store.favorites]),
-    LS.set("follows", [...store.follows]), LS.set("customCategories", store.customCategories),
-    LS.set("lang", store.lang)].every(Boolean);
-  if (!ok) notify("浏览器未能保存全部更改，请检查存储空间和站点权限。");
+const profileFields = ["likes","favorites","follows","customCategories","lang"];
+function readProfileField(key) {
+  switch (key) {
+    case "likes": store.likes = new Set(list(key)); break;
+    case "favorites":
+      store.favorites = new Map(list(key).filter(item => Array.isArray(item) &&
+        typeof item[0] === "string" && item[1]?.full_name === item[0] && item[1].owner?.login));
+      break;
+    case "follows": store.follows = new Set(list(key).filter(name => /^[a-z0-9-]{1,39}$/i.test(name))); break;
+    case "customCategories":
+      store.customCategories = list(key).filter(c => c?.name && typeof c.query === "string");
+      break;
+    case "lang": store.lang = LS.get(key, "zh") === "original" ? "original" : "zh"; break;
+  }
+}
+profileFields.forEach(readProfileField);
+
+function syncProfile(keys) {
+  keys.forEach(readProfileField);
+  const refreshFavorites = keys.includes("favorites");
+  const refreshFollows = keys.includes("follows");
+  if (refreshFavorites) listStates.delete("favorites");
+  if (refreshFollows) invalidateFollowing();
+  if (keys.includes("customCategories")) renderCategories();
+  if (keys.includes("lang")) $("#lang-toggle").textContent = store.lang === "zh" ? "中文" : "原文";
+  if ((state.view === "favorites" && refreshFavorites) || (state.view === "following" && refreshFollows)) {
+    loadList(true, { position: listPosition() });
+  } else renderCards();
+  if (detailRepo) openDetail(detailRepo);
+}
+
+// 更新操作持锁后才读取最新数组，写回范围只包括此次实际操作的字段。
+function updateList(key, change) {
+  let values;
+  try {
+    if (temporaryLists.has(key)) throw new Error();
+    const raw = localStorage.getItem("gitquan:" + key);
+    values = raw === null ? [] : JSON.parse(raw);
+    if (!Array.isArray(values)) throw new Error();
+  } catch {
+    temporaryLists.set(key, list(key));
+    values = temporaryLists.get(key);
+  }
+  const next = change(values);
+  if (temporaryLists.has(key) || !LS.set(key, next)) {
+    temporaryLists.set(key, next);
+    notify("未能保存到本机，此列表的修改仅在本页有效。请检查存储空间和站点权限。");
+  }
+}
+function editProfile(work) {
+  const failed = () => notify("未能保存更改，请检查站点权限后重试。");
+  try {
+    if (navigator.locks) return navigator.locks.request("gitquan:profile", work).catch(failed);
+    work();
+  } catch { failed(); }
+}
+function changeMembership(key, id, present, value = id) {
+  const matches = row => (key === "favorites" ? row?.[0] : row) === id;
+  updateList(key, rows => {
+    if (!present) return rows.filter(row => !matches(row));
+    return rows.some(matches) ? rows : [...rows, value];
+  });
 }
 
 /* ---------- 分类定义 ---------- */
@@ -154,6 +210,8 @@ function saveListState() {
   listStates.set(listKey(), {
     repos: state.repos, page: state.page, more: state.more, partial: state.partial,
     meta: $("#result-meta").textContent, position: listPosition(),
+    feedError: listKey()==="discover:all" && !$("#retry").classList.contains("hidden")
+      ? $("#status").textContent : "",
   });
   // 自由输入的搜索词可能无限增加，按最近访问顺序淘汰，保留固定列表。
   if (state.view === "search" && listStates.size > SEARCH_HISTORY_LIMIT) {
@@ -192,10 +250,11 @@ function enterList() {
   renderCards();
   $("#result-meta").textContent = saved.meta;
   showResultStatus();
-  $("#retry").classList.add("hidden");
+  $("#retry").classList.toggle("hidden", !saved.feedError);
+  if (saved.feedError) setStatus(saved.feedError,true);
   const more = $("#load-more");
-  more.disabled = !state.more;
-  more.classList.toggle("hidden", !state.more);
+  more.disabled = !state.more || !!saved.feedError;
+  more.classList.toggle("hidden", more.disabled);
   // 同步恢复，下一次导航即可准确读取当前位置。
   restorePosition(saved.position);
 }
@@ -279,10 +338,10 @@ function renderFollows() {
   }
   bar.append(label);
   group.forEach(name => add("取消关注 " + name, () => {
-    store.follows.delete(name);
-    persist();
-    invalidateFollowing();
-    loadList(true, { position: listPosition() });
+    editProfile(() => {
+      changeMembership("follows", name, false);
+      syncProfile(["follows"]);
+    });
   }));
   return { query: group.map(name => "user:" + name).join(" "), sort: "updated" };
 }
@@ -301,26 +360,52 @@ function profile() {
   return weights;
 }
 
-async function discover(page, signal) {
-  const weights = profile();
+// “全部推荐”只有一个列表。轮换改变的是查询，不能共用列表的显示批次作为 API 页码。
+let feedPages = new Map();
+let pendingFeed = null;
+let localTurn = 0;
+let localHistory = [];
+function feedTurn() {
+  const saved = LS.get("turn",0);
+  return Math.max(localTurn,Number.isSafeInteger(saved) ? saved : 0);
+}
+function planDiscovery(weights, pages, turn) {
   const preferred = [...weights.keys()].filter(t => weights.get(t)>0)
     .sort((a,b) => weights.get(b)-weights.get(a)).slice(0,6);
   const viable = pool => pool.filter(t => !(weights.get(t)<0));
-  const turn = Number(LS.get("turn",0)) || 0;
-  const pick = pool => pool.length ? pool[turn % pool.length] : null;
-  const focus = pick(preferred) || pick(viable(interests));
-  const extra = pick(viable(explore).filter(t => !preferred.includes(t) && t!==focus));
-  const query = (topic,min) => (topic ? "topic:"+topic+" " : "")+"archived:false stars:>"+min;
-  const result = await Promise.allSettled([
-    searchRepos(query(focus,pick([20,100,500,50,250])),page,"updated",signal),
-    searchRepos(query(extra,5),page,"updated",signal)
-  ]);
+  function next(pool, limits) {
+    const topics = pool.length ? pool : [null];
+    for (let i=0; i<topics.length; i++) {
+      const topic = topics[(turn+i)%topics.length];
+      for (let j=0; j<limits.length; j++) {
+        const min = limits[(turn+j)%limits.length];
+        const query = (topic ? "topic:"+topic+" " : "")+"archived:false stars:>"+min;
+        const page = pages.get(query) ?? 1; // 0 表示本查询已耗尽
+        if (page) return {query,page};
+      }
+    }
+    return null;
+  }
+  return [
+    next(preferred.length ? preferred : viable(interests),[20,100,500,50,250]),
+    next(viable(explore).filter(t => !preferred.includes(t)),[5])
+  ];
+}
+async function discover(batch, signal) {
+  const {plan,pages} = batch;
+  const result = await Promise.allSettled(plan.map(req =>
+    req ? searchRepos(req.query,req.page,"updated",signal) : null));
   if (signal.aborted) throw new Error("已取消");
   const failed = result.find(r=>r.status==="rejected");
-  if (failed && !result.some(r=>r.value?.items.length)) throw failed.reason;
+  const weights = profile();
   const now = Date.now();
-  const history = list("history").filter(x => x && now-x.at < 14*86400000);
-  const excluded = new Set([...history,...list("dismissed"),...state.repos].map(x=>x.full_name));
+  const history = new Map();
+  for (const x of [...localHistory,...list("history")]) {
+    if (x?.full_name && now-x.at < 14*86400000 && x.at > (history.get(x.full_name)?.at || 0))
+      history.set(x.full_name,x);
+  }
+  const excluded = new Set([...history.keys(),...list("dismissed").map(x=>x.full_name),
+    ...state.repos.map(x=>x.full_name)]);
   const rank = r => topicsOf(r).reduce((n,t)=>n+(weights.get(t)||0),0);
   let evergreen = 0;
   const items = [];
@@ -343,18 +428,36 @@ async function discover(page, signal) {
   take(1,9);
   take(0,30-items.length);
   take(1,30-items.length);
+  // 过滤后无可用结果时保留原计划和列表。重试使用原页，已成功的通道可命中缓存。
+  if (failed && !items.length)
+    throw new Error("本批没有新项目，部分查询未成功。"+failed.reason.message);
   for (let i=items.length-1;i>0;i--) {
     const j=Math.floor(Math.random()*(i+1));
     [items[i],items[j]]=[items[j],items[i]];
   }
-  LS.set("turn",turn+1);
-  if (!LS.set("history",history.concat(items.map(r=>({full_name:r.full_name,at:now})))))
-    notify("存储空间不足，可能再次看到这些项目。");
-  return {items, partial:result.some(r=>!r.value || r.value.partial)};
+  result.forEach(({value},i)=>{
+    if (!value) return;
+    const {query,page} = plan[i];
+    const more = value.rawCount===PAGE_SIZE && page*PAGE_SIZE < Math.min(value.count,1000);
+    pages.set(query,more ? page+1 : 0);
+  });
+  localTurn = feedTurn()+1;
+  const turnSaved = LS.set("turn",localTurn);
+  for (const r of items) history.set(r.full_name,{full_name:r.full_name,at:now});
+  const records = [...history.values()];
+  const saved = LS.set("history",records);
+  localHistory = saved ? [] : records;
+  if (!turnSaved || !saved)
+    notify("推荐记录未能完整保存。当前页仍会去重，刷新后可能再次看到这些项目。");
+  const more = !!items.length && planDiscovery(weights,pages,localTurn).some(Boolean);
+  return {items, more, partial:!!failed || result.some(r=>r.value?.partial)};
 }
 
 
-async function loadList(reset, { refresh = false, position } = {}) {
+async function loadList(reset, { refresh = false, position, retry = false } = {}) {
+  const feed = state.view==="discover" && state.categoryId==="all";
+  const previous = feed && retry && pendingFeed;
+  if (previous) reset = previous.reset;
   if (!reset && (state.loading || !state.more)) return;
   const id = ++requestId;
   activeRequest?.abort();
@@ -367,7 +470,7 @@ async function loadList(reset, { refresh = false, position } = {}) {
   const following = renderFollows();
   const spec = currentQuery();
   setViewTitle();
-  if (reset) {
+  if (reset && !(feed && (refresh || previous))) {
     state.page = 0;
     state.more = false;
     state.partial = false;
@@ -390,32 +493,42 @@ async function loadList(reset, { refresh = false, position } = {}) {
   const {query, sort} = following || spec;
   if (refresh) {
     for (const [key, entry] of apiCache) {
-      if ((state.view==="discover" && state.categoryId==="all" && entry.sort==="updated") || entry.query === query && entry.sort === sort) apiCache.delete(key);
+      if (feed ? entry.query.includes("archived:false stars:>") && entry.sort==="updated"
+        : entry.query === query && entry.sort === sort) apiCache.delete(key);
     }
   }
-  const page = state.page + 1;
+  const page = reset ? 1 : state.page + 1;
   const controller = activeRequest = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   state.loading = true;
   setStatus(reset ? "加载中…" : "加载更多…");
   try {
-    const feed = state.view==="discover" && state.categoryId==="all";
-    const data = feed ? await discover(page,controller.signal) : await searchRepos(query, page, sort, controller.signal);
+    if (feed && !previous) {
+      const pages = new Map(reset ? [] : feedPages);
+      pendingFeed = {reset,pages,plan:planDiscovery(profile(),pages,feedTurn())};
+    }
+    const data = feed ? await discover(pendingFeed,controller.signal) : await searchRepos(query, page, sort, controller.signal);
     if (id !== requestId) return;
+    if (feed) {
+      feedPages = pendingFeed.pages;
+      pendingFeed = null;
+      if (reset) state.repos = [];
+      if (reset) state.partial = false;
+    }
     const seen = new Set(state.repos.map(r => r.full_name));
     const offset = (page - 1) * PAGE_SIZE;
-    for (const repo of data.items.slice(0, 1000 - offset)) {
+    for (const repo of feed ? data.items : data.items.slice(0, 1000 - offset)) {
       if (!seen.has(repo.full_name)) state.repos.push(repo);
       seen.add(repo.full_name);
     }
     state.page = page;
     state.partial ||= data.partial;
-    state.more = feed ? page < 33 : data.rawCount === PAGE_SIZE && page * PAGE_SIZE < Math.min(data.count, 1000);
+    state.more = feed ? data.more : data.rawCount === PAGE_SIZE && page * PAGE_SIZE < Math.min(data.count, 1000);
     renderCards();
     $("#result-meta").textContent = feed ? "随机发现 · 已显示 "+state.repos.length+" 个" : (following ? "本组" : "") + "已显示 " + state.repos.length +
       " 个 · 匹配约 " + fmtNum(data.count) + (data.count > 1000 ? "（最多浏览前 1000 个）" : "");
     showResultStatus();
-    if (feed && !data.items.length) setStatus("本批没有新项目，试试换一批或加载更多。");
+    if (feed && !data.items.length) setStatus("本批没有新项目，试试换一批。");
     more.disabled = !state.more;
     more.classList.toggle("hidden", !state.more);
     if (position) restorePosition(position);
@@ -712,34 +825,33 @@ function closeDetail() {
 
 /* ---------- 点赞 / 收藏 / 关注 ---------- */
 function toggleAction(action, repo) {
-  const hint = {full_name:repo.full_name, topics:topicsOf(repo)};
+  const id = repo.full_name;
+  const hint = {full_name:id, topics:topicsOf(repo)};
   if (action === "skip") {
-    if (!LS.set("dismissed",[hint,...list("dismissed")].slice(0,200))) notify("未能保存反馈");
+    editProfile(() => updateList("dismissed", rows =>
+      [hint,...rows.filter(r=>r?.full_name!==id)].slice(0,200)));
     state.repos = state.repos.filter(r=>r!==repo);
     $("#result-meta").textContent = "随机发现 · 已显示 "+state.repos.length+" 个";
     renderCards();
     if (!state.repos.length) setStatus("已隐藏，点击换一批继续。");
     return;
   }
-  if (action === "like") {
-    store.likes.has(repo.full_name) ? store.likes.delete(repo.full_name) : store.likes.add(repo.full_name);
-    const hints = list("likedTopics").filter(r=>r.full_name!==repo.full_name);
-    if (store.likes.has(repo.full_name)) hints.push(hint);
-    if (!LS.set("likedTopics",hints)) notify("未能保存点赞主题");
-  } else if (action === "fav") {
-    store.favorites.has(repo.full_name)
-      ? store.favorites.delete(repo.full_name)
-      : store.favorites.set(repo.full_name, snapshot(repo));
-  } else if (action === "follow") {
-    store.follows.has(repo.owner.login) ? store.follows.delete(repo.owner.login) : store.follows.add(repo.owner.login);
-  }
-  persist();
-  if (action === "fav") listStates.delete("favorites");
-  if (action === "follow") invalidateFollowing();
-  if ((state.view === "favorites" && action === "fav") || (state.view === "following" && action === "follow")) {
-    loadList(true, { position: listPosition() });
-  } else renderCards();
-  if (detailRepo && detailRepo.full_name === repo.full_name) openDetail(repo);
+  // 确定用户点击时的意图，同一操作不因别页先写入而意外变成反向操作。
+  const author = repo.owner.login;
+  const key = {like:"likes",fav:"favorites",follow:"follows"}[action];
+  if (!key) return;
+  const target = action === "follow" ? author : id;
+  const present = !store[key].has(target);
+  editProfile(() => {
+    changeMembership(key, target, present, action === "fav" ? [id, snapshot(repo)] : target);
+    if (action === "like") {
+      updateList("likedTopics", rows => {
+        const others = rows.filter(r => r?.full_name !== id);
+        return present ? [...others,hint] : others;
+      });
+    }
+    syncProfile([key]);
+  });
 }
 
 /* ---------- 分类栏 / 视图 / 搜索 ---------- */
@@ -894,9 +1006,11 @@ function init() {
     const q = query.trim().startsWith("#")
       ? "topic:" + query.trim().slice(1).toLowerCase().replace(/\s+/g, "-")
       : query.trim();
-    store.customCategories.push({ name: name.trim(), query: q });
-    persist();
-    switchView("discover", "custom-" + (store.customCategories.length - 1));
+    editProfile(() => {
+      updateList("customCategories", rows => [...rows,{ name: name.trim(), query: q }]);
+      readProfileField("customCategories");
+      switchView("discover", "custom-" + (store.customCategories.length - 1));
+    });
   });
 
   $("#search-btn").addEventListener("click", () => doSearch($("#search-input").value));
@@ -904,7 +1018,7 @@ function init() {
     if (e.key === "Enter" && !e.isComposing) doSearch(e.target.value);
   });
   $("#load-more").addEventListener("click", () => loadList(false));
-  $("#retry").addEventListener("click", () => loadList(state.page === 0));
+  $("#retry").addEventListener("click", () => loadList(state.page === 0,{retry:true}));
   $("#cards").addEventListener("keydown", e => {
     if (e.target.matches(".card") && ["Enter", " "].includes(e.key)) {
       e.preventDefault();
@@ -957,10 +1071,22 @@ function init() {
   // 中文 / 原文切换：中文显示已缓存的模型翻译，无缓存时保持原文并提示
   $("#lang-toggle").addEventListener("click", () => {
     store.lang = store.lang === "zh" ? "original" : "zh";
-    persist();
+    const saved = LS.set("lang", store.lang);
     $("#lang-toggle").textContent = store.lang === "zh" ? "中文" : "原文";
     renderCards();
-    notify(store.lang === "zh" ? "中文模式显示与当前模型及仓库信息匹配的缓存。点击中文深读才会请求模型。" : "当前显示原文。");
+    notify(!saved ? "未能保存语言偏好，仅在本页有效。" : store.lang === "zh" ? "中文模式显示与当前模型及仓库信息匹配的缓存。点击中文深读才会请求模型。" : "当前显示原文。");
+  });
+  window.addEventListener("storage", event => {
+    if (event.key === null) {
+      temporaryLists.clear();
+      syncProfile(profileFields);
+    } else if (event.key.startsWith("gitquan:")) {
+      const key = event.key.slice("gitquan:".length);
+      if (profileFields.includes(key)) syncProfile([key]);
+    }
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) syncProfile(profileFields);
   });
   document.addEventListener("keydown", modalKeys);
 }
