@@ -88,7 +88,7 @@
  view('hot-new');await tick();const hotLabel=txt('#refresh-list');await respond([a],90);const hotY=w.scrollY;
  view('discover');await tick();await tick();await tick();
  report('列表位置记忆',savedY>500&&hotY<50&&d.querySelectorAll('.card').length===60&&Math.abs(w.scrollY-savedY)<80,'发现滚到 '+Math.round(savedY)+'，热榜顶部 '+Math.round(hotY)+'，切回 '+Math.round(w.scrollY)+'，卡片 '+d.querySelectorAll('.card').length);
- click('#refresh-list');await tick();const refreshPending=m.pending.length;await respond(batch,100);await tick();
+ click('#refresh-list');await tick();const refreshPending=m.pending.length;await respond(batch.map(r=>repo("Fresh"+r.name)),100);await tick();
  report('手动刷新回第一条',refreshPending===1&&d.querySelectorAll('.card').length===30&&w.scrollY<50&&hotLabel==='刷新','刷新发请求 '+refreshPending+'，卡片 '+d.querySelectorAll('.card').length+'，滚动 '+Math.round(w.scrollY)+'，热榜按钮 '+hotLabel);
  // 迟到的响应仍由 fixture 交付，确保取消请求后也不会污染当前列表。
  await setup();const first=m.pending.shift();view('favorites');view('discover');
